@@ -28,6 +28,9 @@ from legged_gym.envs.pi.pi_config_ground import PiCfg as PiCfgGround
 from legged_gym.envs.pi.pi_config_ground import PiCfgPPO as PiCfgPPOGround
 from legged_gym.envs.pi.pi_host_ground import LeggedRobot_Pi
 
+from legged_gym.envs.grh1_puls.grh1_puls_config_ground import GRH1PulsCfgGround
+from legged_gym.envs.grh1_puls.grh1_puls_config_ground import GRH1PulsCfgPPOGround
+
 task_registry.register( "g1_ground", LeggedRobotGround, G1CfgGround(), G1CfgPPOGround())
 task_registry.register( "g1_platform", LeggedRobotPlatform, G1CfgPlatform(), G1CfgPPOPlatform())
 task_registry.register( "g1_wall", LeggedRobotWall, G1WallCfgWall(), G1WallCfgPPOWall())
@@ -36,3 +39,4 @@ task_registry.register( "g1_ground_prone", LeggedRobotGroundProne, G1CfgGroundPr
 task_registry.register( "h1_ground", LeggedRobotGround, H1CfgGround(), H1CfgPPOGround())
 
 task_registry.register( "pi_ground", LeggedRobot_Pi, PiCfgGround(), PiCfgPPOGround())
+task_registry.register( "grh1_puls_ground", LeggedRobotGround, GRH1PulsCfgGround(), GRH1PulsCfgPPOGround())

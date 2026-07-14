@@ -193,6 +193,8 @@ class LeggedRobot(BaseTask):
             
         self.extras["episode"] = {}
         self.extras['episode']['base_height'] = self.old_headheight[env_ids].mean()
+        self.extras['episode']['root_height'] = self.root_states[env_ids, 2].mean()
+        self.extras['episode']['head_to_feet_height'] = self.old_headheight[env_ids].mean()
 
         # reset robot states
         self._reset_dofs(env_ids)
@@ -503,7 +505,12 @@ class LeggedRobot(BaseTask):
                                                      gymtorch.unwrap_tensor(env_ids_int32), len(env_ids_int32))
 
     def update_force_curriculum(self, env_ids):
-        if torch.mean(self.old_headheight[env_ids]) > self.cfg.curriculum.threshold_height:
+        height_source = getattr(self.cfg.curriculum, "force_curriculum_height_source", "head")
+        if height_source == "root":
+            curriculum_height = self.root_states[env_ids, 2]
+        else:
+            curriculum_height = self.old_headheight[env_ids]
+        if torch.mean(curriculum_height) > self.cfg.curriculum.threshold_height:
             self.force[env_ids] = (self.force[env_ids] - 20).clamp(0, np.inf)
             self.action_rescale[env_ids] = (self.action_rescale[env_ids] - 0.02).clamp(0.25, np.inf)
 
@@ -743,7 +750,14 @@ class LeggedRobot(BaseTask):
         start_pose.p = gymapi.Vec3(*self.base_init_state[:3])
 
         self.default_rigid_body_mass = torch.zeros(self.num_bodies, dtype=torch.float, device=self.device, requires_grad=False)
-        self.torso_link_index = body_names.index("torso_link")
+        payload_name = getattr(self.cfg.asset, "payload_name", "torso_link")
+        payload_matches = [i for i, name in enumerate(body_names) if name == payload_name]
+        if not payload_matches:
+            payload_matches = [i for i, name in enumerate(body_names) if payload_name in name]
+        if not payload_matches:
+            payload_name = getattr(self.cfg.asset, "base_name", body_names[0])
+            payload_matches = [i for i, name in enumerate(body_names) if name == payload_name or payload_name in name]
+        self.torso_link_index = payload_matches[0] if payload_matches else 0
 
         self._get_env_origins()
         env_lower = gymapi.Vec3(0., 0., 0.)
@@ -1059,6 +1073,11 @@ class LeggedRobot(BaseTask):
             self.old_headheight = head_height
             return reward
 
+    def _reward_base_height(self):
+        target = getattr(self.cfg.rewards, "target_base_height_task", self.cfg.rewards.target_base_height_phase3)
+        margin = getattr(self.cfg.rewards, "target_base_height_task_margin", target)
+        return tolerance(self.root_states[:, 2], (target, np.inf), margin, 0.1)
+
 
     #-----------------------------regularization rewards-----------------------------
     def _reward_dof_acc(self):
@@ -1111,17 +1130,24 @@ class LeggedRobot(BaseTask):
 
     def _reward_hip_yaw_deviation(self):
         hip_yaw_dof = self.dof_pos[:, self.hip_joint_indices]
-        reward = (torch.max(torch.abs(self.dof_pos[:, self.hip_joint_indices]), dim=-1)[0] > 1.4) | (torch.min(torch.abs(self.dof_pos[:, self.hip_joint_indices]), dim=-1)[0] > 0.9)
+        if hasattr(self.cfg.constraints, "hip_yaw_limit"):
+            reward = torch.max(torch.abs(hip_yaw_dof), dim=-1)[0] > self.cfg.constraints.hip_yaw_limit
+        else:
+            reward = (torch.max(torch.abs(hip_yaw_dof), dim=-1)[0] > 1.4) | (torch.min(torch.abs(hip_yaw_dof), dim=-1)[0] > 0.9)
         return reward
 
     def _reward_hip_roll_deviation(self):
         hip_roll_dof = self.dof_pos[:, self.hip_roll_joint_indices]
-        reward = (torch.max(torch.abs(self.dof_pos[:, self.hip_roll_joint_indices]), dim=-1)[0] >  1.4) | (torch.min(torch.abs(self.dof_pos[:, self.hip_roll_joint_indices]), dim=-1)[0] > 0.9)
+        limit_high = getattr(self.cfg.constraints, "hip_roll_limit_high", 1.4)
+        limit_low = getattr(self.cfg.constraints, "hip_roll_limit_low", 0.9)
+        reward = (torch.max(torch.abs(hip_roll_dof), dim=-1)[0] > limit_high) | (torch.min(torch.abs(hip_roll_dof), dim=-1)[0] > limit_low)
         return reward
 
     def _reward_shoulder_roll_deviation(self):
         hip_roll_dof = self.dof_pos[:, self.shoulder_roll_joint_indices]
-        reward = (self.dof_pos[:, self.shoulder_roll_joint_indices[0]] < -0.02) | (self.dof_pos[:, self.shoulder_roll_joint_indices[1]] > 0.02)
+        left_min = getattr(self.cfg.constraints, "shoulder_roll_left_min", -0.02)
+        right_max = getattr(self.cfg.constraints, "shoulder_roll_right_max", 0.02)
+        reward = (self.dof_pos[:, self.shoulder_roll_joint_indices[0]] < left_min) | (self.dof_pos[:, self.shoulder_roll_joint_indices[1]] > right_max)
         return reward
 
     def _reward_left_foot_displacement(self):
@@ -1144,7 +1170,9 @@ class LeggedRobot(BaseTask):
 
     def _reward_knee_deviation(self):
         hip_roll_dof = self.dof_pos[:, self.knee_joint_indices]
-        reward = (torch.max(torch.abs(self.dof_pos[:, self.knee_joint_indices]), dim=-1)[0] > 2.85) | (torch.min(self.dof_pos[:, self.knee_joint_indices], dim=-1)[0] < -0.06)
+        limit_high = getattr(self.cfg.constraints, "knee_limit_high", 2.85)
+        limit_low = getattr(self.cfg.constraints, "knee_limit_low", -0.06)
+        reward = (torch.max(torch.abs(self.dof_pos[:, self.knee_joint_indices]), dim=-1)[0] > limit_high) | (torch.min(self.dof_pos[:, self.knee_joint_indices], dim=-1)[0] < limit_low)
         return reward
 
     def _reward_shank_orientation(self):
@@ -1183,7 +1211,8 @@ class LeggedRobot(BaseTask):
         right_foot_pos = self.rigid_body_states[:, self.right_foot_indices, :3].clone()
         feet_distances = torch.norm(left_foot_pos - right_foot_pos, dim=-1)
         reward = tolerance(feet_distances, [0, 0.4], 0.38, 0.05)
-        return (feet_distances > 0.9).squeeze(1)
+        threshold = getattr(self.cfg.constraints, "feet_distance_threshold", 0.9)
+        return (feet_distances > threshold).any(dim=1)
 
     def _reward_style_ang_vel_xy(self):
         # Penalize xy axes base angular velocity
